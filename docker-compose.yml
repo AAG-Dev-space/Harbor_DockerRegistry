@@ -1,0 +1,205 @@
+services:
+  # PostgreSQL database for Harbor
+  harbor-db:
+    image: goharbor/harbor-db:v2.11.0
+    container_name: harbor-db
+    restart: always
+    volumes:
+      - harbor-db-data:/var/lib/postgresql/data
+    networks:
+      - harbor
+    environment:
+      POSTGRES_PASSWORD: root123
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis for Harbor job service and caching
+  harbor-redis:
+    image: goharbor/redis-photon:v2.11.0
+    container_name: harbor-redis
+    restart: always
+    volumes:
+      - harbor-redis-data:/var/lib/redis
+    networks:
+      - harbor
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Harbor Core (API, authentication, webhooks)
+  harbor-core:
+    image: goharbor/harbor-core:v2.11.0
+    container_name: harbor-core
+    restart: always
+    volumes:
+      - harbor-config:/etc/core
+      - harbor-ca:/etc/core/ca
+      - harbor-psc:/etc/core/token
+    networks:
+      - harbor
+    depends_on:
+      harbor-db:
+        condition: service_healthy
+      harbor-redis:
+        condition: service_healthy
+    environment:
+      CORE_SECRET: change-me-in-production
+      JOBSERVICE_SECRET: change-me-in-production
+      HARBOR_ADMIN_PASSWORD: Harbor12345
+      DATABASE_TYPE: postgresql
+      POSTGRESQL_HOST: harbor-db
+      POSTGRESQL_PORT: 5432
+      POSTGRESQL_USERNAME: postgres
+      POSTGRESQL_PASSWORD: root123
+      POSTGRESQL_DATABASE: registry
+      POSTGRESQL_SSLMODE: disable
+      POSTGRESQL_MAX_IDLE_CONNS: 100
+      POSTGRESQL_MAX_OPEN_CONNS: 900
+      EXT_ENDPOINT: http://localhost:5100
+      CORE_URL: http://harbor-core:8080
+      JOBSERVICE_URL: http://harbor-jobservice:8080
+      REGISTRY_URL: http://harbor-registry:5000
+      REGISTRY_CONTROLLER_URL: http://harbor-registryctl:8080
+      PORTAL_URL: http://harbor-portal:8080
+      TOKEN_SERVICE_URL: http://harbor-core:8080/service/token
+      CFG_EXPIRATION: 5
+      WITH_NOTARY: "false"
+      WITH_TRIVY: "false"
+      WITH_CHARTMUSEUM: "false"
+      _REDIS_URL_CORE: redis://harbor-redis:6379/0?idle_timeout_seconds=30
+      _REDIS_URL_REG: redis://harbor-redis:6379/1?idle_timeout_seconds=30
+      LOG_LEVEL: info
+      PERMITTED_REGISTRY_TYPES_FOR_PROXY_CACHE: docker-hub,harbor,azure-acr,aws-ecr,google-gcr,quay,docker-registry
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/api/v2.0/ping || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Harbor Job Service (asynchronous jobs)
+  harbor-jobservice:
+    image: goharbor/harbor-jobservice:v2.11.0
+    container_name: harbor-jobservice
+    restart: always
+    volumes:
+      - harbor-job-logs:/var/log/jobs
+    networks:
+      - harbor
+    depends_on:
+      harbor-core:
+        condition: service_healthy
+      harbor-redis:
+        condition: service_healthy
+    environment:
+      CORE_SECRET: change-me-in-production
+      JOBSERVICE_SECRET: change-me-in-production
+      CORE_URL: http://harbor-core:8080
+      REGISTRY_URL: http://harbor-registry:5000
+      REGISTRY_CONTROLLER_URL: http://harbor-registryctl:8080
+      _REDIS_URL_REG: redis://harbor-redis:6379/1?idle_timeout_seconds=30
+      LOG_LEVEL: info
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/api/v1/stats || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Harbor Registry (Docker Registry v2)
+  harbor-registry:
+    image: goharbor/registry-photon:v2.11.0
+    container_name: harbor-registry
+    restart: always
+    volumes:
+      - harbor-registry-data:/storage
+      - ./config/registry/config.yml:/etc/registry/config.yml:ro
+    networks:
+      - harbor
+    depends_on:
+      harbor-core:
+        condition: service_healthy
+    environment:
+      REGISTRY_HTTP_SECRET: change-me-in-production
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 5000 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Harbor Registry Controller
+  harbor-registryctl:
+    image: goharbor/harbor-registryctl:v2.11.0
+    container_name: harbor-registryctl
+    restart: always
+    volumes:
+      - harbor-registry-data:/storage
+      - ./config/registry/config.yml:/etc/registry/config.yml:ro
+      - ./config/registryctl/config.yml:/etc/registryctl/config.yml:ro
+    networks:
+      - harbor
+    depends_on:
+      harbor-core:
+        condition: service_healthy
+    environment:
+      CORE_SECRET: change-me-in-production
+      JOBSERVICE_SECRET: change-me-in-production
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/api/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Harbor Portal (Web UI)
+  harbor-portal:
+    image: goharbor/harbor-portal:v2.11.0
+    container_name: harbor-portal
+    restart: always
+    networks:
+      - harbor
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Nginx (Reverse proxy for all Harbor services)
+  harbor-proxy:
+    image: goharbor/nginx-photon:v2.11.0
+    container_name: harbor-proxy
+    restart: always
+    volumes:
+      - ./config/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - harbor
+    ports:
+      - "5100:8080"  # Harbor Web UI & Registry API
+    depends_on:
+      harbor-core:
+        condition: service_healthy
+      harbor-portal:
+        condition: service_healthy
+      harbor-registry:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+networks:
+  harbor:
+    name: harbor-network
+    driver: bridge
+
+volumes:
+  harbor-db-data:
+  harbor-redis-data:
+  harbor-registry-data:
+  harbor-config:
+  harbor-ca:
+  harbor-psc:
+  harbor-job-logs:

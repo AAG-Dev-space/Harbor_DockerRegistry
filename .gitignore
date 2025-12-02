@@ -1,0 +1,10 @@
+# Harbor runtime data and sensitive configs
+harbor/common/config/
+harbor/secret/
+harbor/data/
+
+# Harbor installation tar.gz (too large for GitHub, download separately)
+harbor/harbor.*.tar.gz
+
+# Keep harbor structure but ignore runtime configs
+!harbor/.gitkeep

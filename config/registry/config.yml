@@ -1,0 +1,44 @@
+version: 0.1
+log:
+  level: info
+  fields:
+    service: registry
+storage:
+  cache:
+    layerinfo: redis
+  filesystem:
+    rootdirectory: /storage
+  maintenance:
+    uploadpurging:
+      enabled: false
+  delete:
+    enabled: true
+redis:
+  addr: harbor-redis:6379
+  db: 1
+  readtimeout: 10s
+  writetimeout: 10s
+  dialtimeout: 10s
+  pool:
+    maxidle: 100
+    maxactive: 500
+    idletimeout: 60s
+http:
+  addr: :5000
+  relativeurls: false
+  debug:
+    addr: :5001
+auth:
+  token:
+    issuer: harbor-token-issuer
+    realm: http://harbor-core:8080/service/token
+    rootcertbundle: /etc/registry/root.crt
+    service: harbor-registry
+validation:
+  manifests:
+    urls:
+      allow:
+        - ^https?://
+compatibility:
+  schema1:
+    enabled: true
